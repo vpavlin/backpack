@@ -163,15 +163,14 @@ void BackpackCoreImpl::watchOnce(const std::string& slug) {
 namespace {
 // a note not yet seen in Store is checked (and sent again) after these delays, then every 15 min
 const long long kVerifyAfter[] = {90, 180, 300, 600, 900};
-const char* kPreset = "logos.test";        // the network Backpack phones are on (cluster 2)
 const int kCluster = 2, kShards = 8;
 const char* kEntry[] = {
-    "/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmQ9X2xDfPG3uL77V9piYDhjq14JhKCtcmNYsTMKNqrKCj",
-    "/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmB8NYprrfQrgWVzsJtYWkfjsXbmJEGNMG6othXsQ53BwG",
-    "/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF8WtwGPmeGHgYAX2277jHgy5cW9F7zsB8EqUjBZQAZQ3",
-    "/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUuXhUW9bdJpzN1kfDziFiUZo4bszTk66cvr7uuyCHXR7",
-    "/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmL3oU95jh1BZHozn3uNhx8HEneirgr8M1jEAapzXGDqRF",
-    "/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAm28CoBZjpyxsanC8tQpbvZ7bZJnVYuB1EgFzb571qpWsV",
+    "/dns4/node-01.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmN2cCRGr3UWnuvrguHWGPbey2KjCwiCRHE1ELYiPob9uH",
+    "/dns4/node-02.do-ams3.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmPafWwkUdmfNmm9agyNaKhHPkwLKRJx2WzP4YxCtZpsGT",
+    "/dns4/node-01.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmF2zynDrd5N4C3feScpojZy7B7guRcqtVhvynTrmUWqcG",
+    "/dns4/node-02.gc-us-central1-a.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmNaXL7SXLyAyqAPxpBDayVnD9R9S5AyMZUhoK6C2L5uEc",
+    "/dns4/node-01.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmLMrXFsmuf8vB9hffn9DuKmjeY1uTsCjZwDrVyBtcBB45",
+    "/dns4/node-02.ac-cn-hongkong-c.logos.test.status.im/tcp/30303/p2p/16Uiu2HAmUZVardTBhqmmTK6wHUAm3SB66mEv5SdfoKwf2X77wTk9",
 };
 std::string noteTopic(const std::string& id) { return "/backpack/1/" + id + "/json"; }
 // the shard a content topic lands on (autosharding: sha256(app + version), last 8 bytes, mod shards)
@@ -317,8 +316,9 @@ void BackpackCoreImpl::netStart() {
         if (m_netStarted) return;
         m_netStarted = true; m_netStatus = "starting";
     }
-    json cfg{{"logLevel", "INFO"}, {"mode", "Core"}, {"preset", kPreset}, {"relay", true}, {"entryNodes", json::array()}};
-    for (auto e : kEntry) cfg["entryNodes"].push_back(e);
+    // loam_core knows the network; our own entry nodes would replace its current ones (2026-11-27: the fleet's
+    // keys were rotated and every dial failed). kEntry is only for asking Store.
+    json cfg{{"logLevel", "INFO"}};
     // phones read notes from plain relay (and Store), not SDS channels
     modules().loam_core.setTopicModeAsync("/backpack/", "relay", [](std::string) {});
     modules().loam_core.onStatusChanged([this](const std::string& st) {
