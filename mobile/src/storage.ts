@@ -172,10 +172,16 @@ export async function getFile(cid: string, path: string, peers: Peer[], onStage?
     catch (e: any) {
       // Cancelled: make sure Loam drops the job too (a re-fetch may have joined it again), then report it.
       if (cancelled.has(cid) || isCancelled(e)) { cancelled.delete(cid); try { await loam.cancel(cid); } catch { /* */ } throw new Error(CANCELLED); }
-      // Loam caps one file at 512 MiB; an encrypted file is a little bigger than its APK (audit PR-7).
-      // That one refusal falls back to our own node; any other error stands.
-      if (!/too large/i.test(String(e?.message ?? e))) throw e;
-      diag(`loam refused ${cid.slice(-10)} as too large: using our own node`);
+      // A size refusal is ours (the repo said otherwise): it stands, whoever fetched the file.
+      if (e instanceof SizeError) throw e;
+      // Anything else means Loam couldn't do it: too large (Loam caps one file at 512 MiB, audit PR-7),
+      // or Loam is broken — crashing, restarting, no answer (Loam 0.0.73's crash loop left Backpack
+      // unable to fetch the very index that carried Loam's fix). Backpack works without Loam: fetch on
+      // our own node, and don't route through Loam again for a while. The file is still checked
+      // against the signed index (size, SHA-256, signer) after it lands, so the fallback is as safe.
+      const msg = String(e?.message ?? e);
+      if (!/too large/i.test(msg)) { loamOk = false; loamChecked = Date.now() + LOAM_BACKOFF_MS - 30_000; }
+      diag(`loam failed ${cid.slice(-10)} (${msg}): using our own node`);
     }
     finally { viaLoam.delete(cid); }
   }
@@ -232,6 +238,7 @@ async function getFileOn(c: string, cid: string, path: string, peers: Peer[], on
 // ── Logos Storage through Loam ───────────────────────────────────────────────────────────────────
 const viaLoam = new Set<string>();
 let loamChecked = 0, loamOk = false;
+const LOAM_BACKOFF_MS = 5 * 60_000;   // after Loam failed a fetch: our own node for this long
 /** Re-checked at most every 30 s: Loam may be installed, approved or updated while we run. */
 async function loamAvailable(): Promise<boolean> {
   if (Date.now() - loamChecked < 30_000) return loamOk;
