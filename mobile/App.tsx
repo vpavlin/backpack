@@ -14,6 +14,7 @@ import * as storage from "./src/storage";
 import * as delivery from "./src/delivery";
 import * as settingsStore from "./src/settings";
 import * as LoamSetup from "./src/loam-setup";
+import { installView, cancelCid, type Running } from "./src/progress";
 
 const C = { bg: "#14161a", card: "#1d2026", line: "#2a2e36", text: "#e8e6e3", dim: "#9aa0a8", accent: "#e0a458", ok: "#7fbf7f", err: "#e07a6a" };
 const mb = (n: number) => `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB`;
@@ -65,6 +66,14 @@ function Main() {
   const [sources, setSources] = useState<R.Sources>({});   // package → repo it updates from (ADR 0017)
   const [stage, setStage] = useState<Record<string, string>>({}); // app id → install stage
   const [prog, setProg] = useState<Record<string, storage.Progress>>({}); // app id → download progress
+  // app id → the repo (and CID) its running install comes from: only that repo's card shows the
+  // progress and Cancel; other repos listing the same package say where it's coming from (src/progress.ts)
+  const [running, setRunning] = useState<Running>({});
+  const runningRef = useRef<Running>({});
+  const setRun = (pkg: string, r: Running[string] | null) => {
+    const n = { ...runningRef.current }; if (r) n[pkg] = r; else delete n[pkg];
+    runningRef.current = n; setRunning(n);
+  };
   const [icons, setIcons] = useState<Record<string, string>>({});
   // repos folded to their header line (tap the header); remembered on the device
   const [folded, setFolded] = useState<Record<string, boolean>>({});
@@ -267,6 +276,7 @@ function Main() {
     const set = (s: string | null) => setStage((m) => { const n = { ...m }; if (s) n[app.id] = s; else delete n[app.id]; return n; });
     let res = "failed";
     try {
+      setRun(app.id, { repo: repo.key, cid: v.cid, versionName: v.versionName });
       set("starting");
       res = await R.install(repo, app, v, set, (p) => setProg((m) => ({ ...m, [app.id]: p })), { confirmedSwitch });
       if (res === "cancelled" && !quiet) Alert.alert("Not installed", "The install was cancelled.");
@@ -284,7 +294,7 @@ function Main() {
       if (quiet) storage.diag(`auto-update ${app.id}: ${e?.message ?? e}`);
       else Alert.alert(`Couldn't install ${app.label}`, String(e?.message ?? e));
     }
-    finally { set(null); setProg((m) => { const n = { ...m }; delete n[app.id]; return n; }); scanInstalled(await R.loadRepos()); }
+    finally { set(null); setRun(app.id, null); setProg((m) => { const n = { ...m }; delete n[app.id]; return n; }); scanInstalled(await R.loadRepos()); }
     return res;
   };
 
@@ -307,7 +317,7 @@ function Main() {
   // Cancel a running download (the stages before "checking": nothing is installed yet).
   const cancelDownload = (app: R.App) => {
     if (stage[app.id] === AWAITING) { R.installer.abandon(app.id); return; }
-    const v = app.versions[0]; if (v) storage.cancel(v.cid);
+    const cid = cancelCid(app.id, runningRef.current); if (cid) storage.cancel(cid);
   };
   const cancellable = (st?: string) => !!st && !/^(checking|installing)/.test(st);
 
@@ -320,7 +330,7 @@ function Main() {
     updatingRef.current = true;
     try {
       for (const [i, u] of ups.entries()) {
-        setUpdating(`Updating ${u.app.label} to ${u.v.versionName}${ups.length > 1 ? ` (${i + 1} of ${ups.length})` : ""}…`);
+        setUpdating(`Updating ${u.app.label} to ${u.v.versionName} from "${u.repo.name}"${ups.length > 1 ? ` (${i + 1} of ${ups.length})` : ""}…`);
         const res = await install(u.repo, u.app, true);
         if (res === "needs-permission") break;   // install() already explained; the rest would ask again
         // cancelled (download, or Android's install prompt): don't start it again by itself (audit BP-20)
@@ -421,7 +431,10 @@ function Main() {
             </Pressable>
             {r.error && <Text style={[s.hint, { color: C.err }]}>{r.error}</Text>}
             {(folded[r.key] ? [] : r.index?.apps ?? []).map((a) => {
-              const v = a.versions[0]; const have = installed[a.id] ?? -1; const st = stage[a.id];
+              const v = a.versions[0]; const have = installed[a.id] ?? -1;
+              // a running install shows only on the card of the repo it comes from (src/progress.ts)
+              const iv = installView(a.id, r.key, running), st = iv.kind === "here" ? stage[a.id] : undefined;
+              const busyElsewhere = iv.kind === "elsewhere" ? `installing ${iv.versionName} from "${repos.find((x) => x.key === iv.repo)?.name ?? "another repository"}"` : null;
               const mine = have < 0 || isSource(r, a);   // ADR 0017: installed apps update only from their source
               const action = have < 0 ? "Install" : have < v.versionCode && mine ? "Update" : "Open";
               return (
@@ -431,6 +444,7 @@ function Main() {
                     <Text style={s.appName} numberOfLines={1}>{a.label}</Text>
                     <Text style={s.appMeta} numberOfLines={1}>{v.versionName} · {mb(v.size)}{have >= 0 ? ` · installed ${have === v.versionCode ? "" : `(${have})`}` : ""}</Text>
                     {!mine && <Text style={[s.appMeta, { color: sourceLine(a).warn ? C.err : C.dim }]} numberOfLines={1}>{sourceLine(a).text}</Text>}
+                    {busyElsewhere && <Text style={[s.appMeta, { color: C.dim }]} numberOfLines={1}>{busyElsewhere}…</Text>}
                     {st && !prog[a.id] && <Text style={[s.appMeta, { color: C.accent }]}>{st}…</Text>}
                     {st && prog[a.id] && <ProgressBar p={prog[a.id]} stage={st} />}
                   </View>
@@ -439,7 +453,7 @@ function Main() {
                   ) : cancellable(st) ? (
                     <Pressable style={s.btnGhost} onPress={() => cancelDownload(a)}><Text style={[s.btnGhostT, { color: C.err }]}>Cancel</Text></Pressable>
                   ) : (
-                    <Pressable disabled={!!st} style={[action === "Open" ? s.btnGhost : s.btn, st && { opacity: 0.4 }]}
+                    <Pressable disabled={!!st || (!!busyElsewhere && action !== "Open")} style={[action === "Open" ? s.btnGhost : s.btn, (st || (busyElsewhere && action !== "Open")) && { opacity: 0.4 }]}
                       onPress={() => (action === "Open" ? R.installer.launch(a.id) : install(r, a))}>
                       {st ? <ActivityIndicator color={C.bg} size="small" /> : <Text style={action === "Open" ? s.btnGhostT : s.btnT}>{action}</Text>}
                     </Pressable>
@@ -460,9 +474,19 @@ function Main() {
       {detail && (
         <Modal visible animationType="slide" onRequestClose={() => setDetail(null)}>
           <AppDetail repo={detail.repo} app={detail.app} repos={repos} icon={icons[detail.app.id]} have={installed[detail.app.id] ?? -1}
-            stage={stage[detail.app.id]} prog={prog[detail.app.id]} onClose={() => setDetail(null)}
+            {...(() => {
+              // only the repo the install comes from shows its progress and Cancel (src/progress.ts)
+              const iv = installView(detail.app.id, detail.repo.key, running);
+              const here = iv.kind === "here", st = here ? stage[detail.app.id] : undefined;
+              return {
+                stage: st, prog: here ? prog[detail.app.id] : undefined,
+                busyElsewhere: iv.kind === "elsewhere" ? `Installing ${iv.versionName} from "${repos.find((x) => x.key === iv.repo)?.name ?? "another repository"}"` : undefined,
+                onCancel: cancellable(st) ? () => cancelDownload(detail.app) : undefined,
+              };
+            })()}
+            onClose={() => setDetail(null)}
             sources={sources} onChooseSource={(r) => chooseSource(r, detail.app)}
-            onInstall={() => install(detail.repo, detail.app)} onCancel={cancellable(stage[detail.app.id]) ? () => cancelDownload(detail.app) : undefined} />
+            onInstall={() => install(detail.repo, detail.app)} />
         </Modal>
       )}
     </SafeAreaView>
@@ -547,8 +571,8 @@ const cidShort = (c?: string) => (c ? `${c.slice(0, 10)}…${c.slice(-6)}` : "�
 const keyShort = (k: string) => `${k.slice(0, 6)}…${k.slice(-4)}`;
 const certShort = (h?: string) => (h ? `${h.slice(0, 8)}…${h.slice(-8)}` : "not pinned");
 
-function AppDetail({ repo, app, repos, icon, have, stage, prog, sources, onChooseSource, onClose, onInstall, onCancel }: {
-  repo: R.Repo; app: R.App; repos: R.Repo[]; icon?: string; have: number; stage?: string; prog?: storage.Progress;
+function AppDetail({ repo, app, repos, icon, have, stage, prog, busyElsewhere, sources, onChooseSource, onClose, onInstall, onCancel }: {
+  repo: R.Repo; app: R.App; repos: R.Repo[]; icon?: string; have: number; stage?: string; prog?: storage.Progress; busyElsewhere?: string;
   sources: R.Sources; onChooseSource: (r: R.Repo) => void;
   onClose: () => void; onInstall: () => void; onCancel?: () => void;
 }) {
@@ -584,9 +608,10 @@ function AppDetail({ repo, app, repos, icon, have, stage, prog, sources, onChoos
         </View>
         {stage && prog && <ProgressBar p={prog} stage={stage} />}
         {stage && !prog && <Text style={[s.appMeta, { color: C.accent }]}>{stage}…</Text>}
+        {!!busyElsewhere && <Text style={[s.appMeta, { color: C.dim }]}>{busyElsewhere}…</Text>}
         <View style={[s.row, { marginVertical: 12 }]}>
           {onCancel && <Pressable style={[s.btnGhost, { flex: 1, marginRight: 8 }]} onPress={onCancel}><Text style={[s.btnGhostT, { color: C.err }]}>Cancel download</Text></Pressable>}
-          {action && !onCancel && <Pressable disabled={!!stage} style={[s.btn, { flex: 1, marginRight: 8 }, stage && { opacity: 0.4 }]} onPress={onInstall}><Text style={s.btnT}>{action}</Text></Pressable>}
+          {action && !onCancel && <Pressable disabled={!!stage || !!busyElsewhere} style={[s.btn, { flex: 1, marginRight: 8 }, (stage || busyElsewhere) && { opacity: 0.4 }]} onPress={onInstall}><Text style={s.btnT}>{action}</Text></Pressable>}
           {have >= 0 && <Pressable style={[s.btnGhost, { flex: 1, marginRight: 8 }]} onPress={() => R.installer.launch(app.id)}><Text style={s.btnGhostT}>Open</Text></Pressable>}
           {have >= 0 && <Pressable style={[s.btnGhost, { flex: 1 }]} onPress={() => R.installer.uninstall(app.id)}><Text style={[s.btnGhostT, { color: C.err }]}>Uninstall</Text></Pressable>}
         </View>

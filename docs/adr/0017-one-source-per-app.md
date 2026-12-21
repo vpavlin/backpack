@@ -38,3 +38,7 @@ Its higher `versionCode` would win, and with automatic updates on (the default),
 ## Supersedes
 
 ADR 0008's "Across repos, the highest `versionCode` with a matching key wins".
+
+## Amendment (2026-12-21): progress shows on the source's card only
+
+An install in progress used to be kept per package only, so every repo listing the package showed its progress bar and Cancel: an older repo's card read "0.52.0 … downloading 174 MB" while the 0.72.0 update came from the source, and its Cancel stopped that repo's CID (0.52.0's), not the one downloading. Now the phone records which repo and CID each running install comes from (`mobile/src/progress.ts`, tested by `mobile/test/progress.test.ts`): only that repo's card and detail screen show the progress and Cancel; other repos' cards say "installing X from "repo"" with their button disabled; Cancel always stops the CID that is downloading; the banner names the repo.
